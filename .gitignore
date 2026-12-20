@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 開發測試樣本（大型檔案）
+samples/
+
+# 待轉換的 OSM 原始資料（僅保留目錄結構）
+src/*
+!src/.gitkeep
+
+# 轉換後的輸出資料（僅保留目錄結構）
+output/*
+!output/.gitkeep
+
+# 另外拉取的 zipcodetw 原始碼（獨立 Git 儲存庫）
+zipcodetw/
