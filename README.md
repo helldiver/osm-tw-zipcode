@@ -12,6 +12,8 @@
 ├── AGENTS.md                              # AI Coding Agent 開發指引
 ├── requirements.txt                       # 專案選用相依套件（lxml）
 ├── .gitignore                             # 忽略大型樣本、輸入/輸出資料、.venv/ 與外部拉取的 zipcodetw/
+├── benchmarks/                            # 效能測試報告紀錄（格式：YYYYmmdd-<version>.md）
+│   └── 20261227-v0.2.0.md                 # v0.2.0 fast-stream + 多進程切塊效能報告
 ├── samples/                               # 開發測試用樣本（已加入 .gitignore）
 │   ├── kaohsiung-address.osm              # 資料來源範例（OSM XML，約 684 MB）
 │   ├── kaohsiung-address-line.txt         # 輸出資料格式範例（約 79 MB）
@@ -73,34 +75,45 @@ pip install -r requirements.txt
 
 # 方式三（自訂輸入與輸出路徑）
 .venv/bin/python utils/update_osm_postcode.py <input.osm> <output.osm>
+
+# 選用參數：指定大檔平行 worker 數（預設依 CPU 核心數自動調整，上限 12；-j 1 為單程序）
+.venv/bin/python utils/update_osm_postcode.py -j 8 samples/kaohsiung-address.osm
 ```
 
-> 若未建立 `.venv/`，直接將上方指令中的 `.venv/bin/python` 改為 `python3` 即可自動降級使用標準函式庫 `xml.etree.ElementTree`。
+> 若未建立 `.venv/`，直接將上方指令中的 `.venv/bin/python` 改為 `python3` 即可執行。標準 OSM XML 會自動走 `fast-stream` 快速路徑，無需安裝 `lxml` 也能達到同等速度；僅在非標準格式降級至 XML 解析器時，安裝 `lxml` 才會帶來額外加速。
 
-## `utils/update_osm_postcode.py` 重構重點
+## `utils/update_osm_postcode.py` 架構與效能優化重點
 
-為解決大型 OSM 原始檔案（數百 MB 級別）解析時的記憶體、效能與 Unicode 編碼問題，已進行以下重構：
+為解決大型 OSM 原始檔案（數百 MB 級別）解析時的記憶體、效能與 Unicode 編碼問題，已採用以下架構設計：
 
-1. **串流解析與串流寫出（優先 `lxml.etree`，自動降級 `xml.etree.ElementTree`）**
-   - 移除 `BeautifulSoup` 整檔載入 DOM 與 `soup.prettify()` 整檔組字串的作法，改以 `iterparse(..., events=("start", "end"))` 逐一處理 `<osm>` 下的直接子元素（`<bounds>`、`<node>`、`<way>`、`<relation>` 等）。
-   - 每個元素寫出後立即呼叫 `elem.clear()` 並從父節點移除，使記憶體用量維持在常數級（數 MB）。
-   - 因不再建立龐大的循環參照 DOM，已移除原本結束程序用的 `os._exit(0)` workaround。
-2. **加速 `zipcodetw` 查詢（2 倍以上提速）**
-   - 改用 `Directory(..., keep_alive=True)` 共用單一 SQLite 連線（於 `finally` 正常關閉，批次轉換多檔時亦共用），避免每筆地址重複開關資料庫連線。
-   - 搭配 `lru_cache(maxsize=65536)` 快取重複地址查詢結果。
+1. **位元組快速串流（`fast-stream`）與自動 XML fallback**
+   - 針對標準 UTF-8 OSM XML（如 `osmium` / `osmosis` / JOSM 匯出格式），直接於 UTF-8 位元組區塊上定位 `<node>` 並就地更新 `action="modify"`、`addr:full` 與 `addr:postcode`，其餘未修改的標籤與元素原封不動保留原始位元組，省去完整 DOM 建樹、縮排與重新序列化的開銷。
+   - 若個別 `<node>` 含有 XML 實體（如 `&amp;`）、單引號屬性、反序屬性、重複標籤或非 `modify` 的 `action`，會僅對該單一節點自動呼叫 XML parser 處理；若整檔含有非 UTF-8 編碼、XML 註解、CDATA 或非標準結構，則透明降級至完整串流 XML 解析（優先 `lxml.etree.iterparse`，未安裝時自動降級至 `xml.etree.ElementTree.iterparse`）。
+2. **多進程位元組切塊平行處理（Byte-Range Chunking）**
+   - 檔案大於 8 MB 且 `workers > 1` 時，依頂層元素（`</node>` / `</way>` / `</relation>`）邊界將輸入切分為 4 MB 區塊，透過 `spawn` 模式的 `ProcessPoolExecutor` 平行處理（避免 macOS `fork` 與 `libsqlite3` 相容問題）；批次處理多檔時共用同一個 worker pool。
+   - 每個 worker 以 `os.pread` 直接讀取對應位元組區段並獨立維護 `Directory(..., keep_alive=True)` 查詢實例，主程序以有界在途視窗依序循序寫出，維持低記憶體與完全一致的輸出及 `error-log` 順序；小於 8 MB 的檔案自動走單程序以省去啟動開銷。
+3. **精簡 `zipcodetw` 查詢熱路徑**
+   - 由於 OSM 地址資料超過 99.99% 為唯一地址，移除幾乎零命中的大型 `lru_cache`，改以零雜湊開銷的相鄰同址單筆快取處理連續同址節點，並於非數字開頭地址跳過郵遞區號前綴正規表達式。
    - 優先載入專案根目錄下的 `zipcodetw/` 原始碼，若不存在再改找全域已安裝套件；兩者皆無（或尚未建立 SQLite 索引）時顯示錯誤訊息並引導至 `README.md`。
-3. **對應目錄結構（`src/` → `output/`）與查無 3+3 紀錄**
+4. **對應目錄結構（`src/` → `output/`）與查無 3+3 紀錄**
    - 無參數執行時自動掃描 `src/*.osm` 並輸出至 `output/<原檔名>-output.osm`；指定單一輸入檔時亦預設輸出至 `output/`。
    - 僅在查得完整 6 碼（3+3）郵遞區號時更新 `addr:full` 與 `addr:postcode`；若查無完整 3+3（僅有 1–5 碼前綴或查無結果），則將去重後的 `<postcode><address>` 寫入 `output/<原檔名>-error-log.txt`（格式比照 `samples/kaohsiong-error-log.txt`）。
-4. **Unicode 與 UTF-8 安全處理**
-   - 全程以二進位模式（`rb` / `wb`）讀寫，並固定使用 `ET.tostring(elem, encoding="utf-8")` 直接輸出原生 UTF-8 位元組與 `<?xml version='1.0' encoding='UTF-8'?>` 宣告，避免中文與擴充漢字（如 CJK Extension B 罕見字）被轉義為 `&#...;` 數字實體，亦不受作業系統預設編碼影響。
-   - 正確相容含 UTF-8 BOM 的輸入檔，並固定輸出 LF（`\n`）換行符與重新設定終端 UTF-8 輸出，避免非 UTF-8 語系環境發生編碼錯誤。
+5. **Unicode 與 UTF-8 安全處理**
+   - 全程以二進位模式（`rb` / `wb`）讀寫，確保中文與擴充漢字（如 CJK Extension B 罕見字）直接以原生 UTF-8 輸出，不會被轉義為 `&#...;` 數字實體，亦不受作業系統預設編碼影響。
+   - 正確相容含 UTF-8 BOM 與 CRLF（`\r\n`）的輸入檔，固定輸出 LF（`\n`）換行符並重新設定終端 UTF-8 輸出，避免非 UTF-8 語系環境發生編碼錯誤。
 
 ## 驗證結果
 
-使用 `samples/kaohsiung-address.osm` 擷取的 10,000 筆 `<node>` 樣本（搭配 `zipcodetw/zipcodetw/2606_01.db`，於標準函式庫 `xml.etree.ElementTree` 引擎下）實測：
+使用完整 `samples/kaohsiung-address.osm`（684 MB，1,222,113 筆 `<node>`，搭配最新版 `zipcodetw` v0.7.1 SQLite 索引，於 16 核 macOS / Python 3.13.13 實測）：
 
-- **效能與記憶體**：處理 10,000 筆節點耗時約 **1.02–1.07 秒**（約 9,500–10,000 nodes/s），峰值記憶體用量約 **3 MB**。
-- **冪等性**：對輸出檔案重複執行第二次轉換，結果與第一次完全一致（`diff` 無差異），不會疊加郵遞區號或產生重複的 `addr:postcode` 標籤。
-- **目錄批次與單檔模式**：驗證 `src/` 無參數批次轉換至 `output/`、單檔指定轉換至 `output/`，以及自訂輸出路徑皆正常運作。
-- **Unicode 與 XML 合法性**：驗證繁體中文、CJK Extension B 擴充漢字（如 `𥕢`、`𨰻`）、全形空白、含 UTF-8 BOM 輸入檔、自閉合 `<node/>`、無 `addr:full` 節點、既有 `addr:postcode` 更新、`<way>` 保留及 XML 特殊字元（`&`、`<`、`>`、`"`）跳脫皆以原生 UTF-8 輸出且無 `&#...;` 轉義問題。
+- **全量效能對比（1,222,113 筆節點，產出 756 MB；詳細報告見 [benchmarks/20261227-v0.2.0.md](benchmarks/20261227-v0.2.0.md)）**：
+  - 原生 `xml.etree.ElementTree`（單核純 XML）：**62.12 秒**（19,675 nodes/s）。
+  - `lxml.etree`（單核純 XML）：**28.25 秒**（43,264 nodes/s；優化前原版為 **31.15 秒**）。
+  - 新版 `fast-stream` 單程序（`-j 1`）：**14.06–14.18 秒**（~86,000 nodes/s，`lxml` 與純標準函式庫速度相同）。
+  - 新版 `fast-stream` 平行模式（`-j 8`）：**2.04–2.09 秒**（~586,000–599,000 nodes/s，相較原生 XML 加速約 **30 倍**、相較 `lxml` 加速約 **13.5–13.8 倍**）。
+  - 新版 `fast-stream` 預設平行模式（`-j 12`）：**1.42–1.49 秒**（~820,000–860,000 nodes/s；冷快取外接硬碟讀取時亦僅約 5.15 秒）。
+- **逐位元組一致性與冪等性**：
+  - 完整 756 MB 輸出檔與 `output/<檔名>-error-log.txt`（296 筆）經 `cmp` 驗證與原版 XML 解析器輸出 **100% 逐位元組完全一致**。
+  - 對 756 MB 輸出檔重複執行第二次轉換（耗時 1.45 秒），變更筆數為 0 且與第一次輸出完全一致。
+- **邊界案例與相容性**：
+  - 於 `lxml` 與純標準函式庫 `ElementTree` 雙環境下驗證：單／多區塊平行切分、繁體中文與 CJK Extension B 擴充漢字（`𥕢`、`𨰻`）、全形空白、UTF-8 BOM 與 CRLF、XML 特殊字元實體（`&amp;`、`&lt;`、`&gt;`、`&quot;`）、單引號與反序屬性、重複標籤、既有多種 `action` 屬性、自閉合 `<node/>`、無／空白 `addr:full`、`<way>` 與 `<relation>` 保留、含 XML 註解與單行壓縮 XML 的完整 fallback 皆與 XML parser 結果一致。

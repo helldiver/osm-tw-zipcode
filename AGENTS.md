@@ -13,6 +13,8 @@
 ├── README.md                              # 專案說明與 zipcodetw 拉取流程
 ├── requirements.txt                       # 專案選用相依套件（lxml）
 ├── .gitignore                             # 忽略 samples/、src/*、output/*、.venv/、zipcodetw/
+├── benchmarks/                            # 效能測試報告（命名格式：YYYYmmdd-<version>.md）
+│   └── 20261227-v0.2.0.md                 # v0.2.0 fast-stream + 多進程效能報告
 ├── samples/                               # 開發測試用樣本（已加入 .gitignore）
 │   ├── kaohsiung-address.osm              # 資料來源範例（OSM XML，約 684 MB）
 │   └── kaohsiung-address-line.txt         # 輸出文字格式範例（約 79 MB）
@@ -39,9 +41,12 @@
   - `src/`：放置待轉換的 OSM 原始檔（`*.osm`）。
   - `output/`：放置轉換完成的輸出檔案（預設檔名為 `<原檔名>-output<副檔名>`）。
 - **`utils/update_osm_postcode.py`**
-  - 支援三種執行模式：無參數時批次轉換 `src/*.osm` 至 `output/`；給 1 個參數時轉換指定檔案至 `output/`；給 2 個參數時輸出至指定路徑。
-  - 採用串流解析（優先使用 `lxml.etree.iterparse`，未安裝 `lxml` 時自動降級至標準函式庫 `xml.etree.ElementTree.iterparse`），全程以 binary UTF-8 讀寫並即時釋放已處理元素，將記憶體維持在常數級（數 MB），同時避免非 ASCII 中文字與擴充漢字被轉義為 `&#...;` 數字實體。
-  - 透過 `Directory(..., keep_alive=True)` 共用單一 SQLite 連線並搭配 `lru_cache`，加速大量地址查詢；優先載入專案內的 `zipcodetw/` 原始碼，不存在時才改找全域套件，兩者皆無或缺少索引檔時輸出錯誤訊息並引導至 `README.md`。
+  - 支援三種執行模式：無參數時批次轉換 `src/*.osm` 至 `output/`；給 1 個參數時轉換指定檔案至 `output/`；給 2 個參數時輸出至指定路徑；另提供 `-j / --workers` 控制平行 worker 數。
+  - 優先以位元組快速串流（`fast-stream`）就地更新 `<node>` 的 `action`、`addr:full` 與 `addr:postcode`，保留未變更標籤的原始 UTF-8 位元組；個別異常節點或非標準檔案會自動降級至 XML 串流解析（優先 `lxml.etree`，未安裝時自動降級至 `xml.etree.ElementTree`）。
+  - 大於 8 MB 的檔案自動以 4 MB 頂層元素邊界切塊，透過 `spawn` 模式 `ProcessPoolExecutor` 平行處理並依序循序寫出；小檔自動採單程序。
+  - 透過 `Directory(..., keep_alive=True)` 共用單一 SQLite 連線並以低開銷相鄰同址單筆快取取代大型 `lru_cache`；優先載入專案內的 `zipcodetw/` 原始碼，不存在時才改找全域套件，兩者皆無或缺少索引檔時輸出錯誤訊息並引導至 `README.md`。
+- **`benchmarks/`**
+  - 保存各版本效能測試報告，檔名採用 `YYYYmmdd-<version>.md`（例如 [benchmarks/20261227-v0.2.0.md](benchmarks/20261227-v0.2.0.md) 記錄 `fast-stream`、多進程切塊與 `lxml`／原生 `xml.etree.ElementTree` 的完整實測對比）。
 - **`zipcodetw/`**（已加入 `.gitignore`，需另外 `git clone -b refactor/python3_modernize` 拉取）
   - 為獨立的 Git 儲存庫（`OsmHackTW/zipcodetw`），提供 `zipcodetw.find(addr_str)` API（Python >= 3.13，無執行期相依套件）。
   - 修改、建置或測試 `zipcodetw/` 時，請務必先閱讀 [zipcodetw/AGENTS.md](zipcodetw/AGENTS.md)。
