@@ -10,6 +10,8 @@
 .
 ├── README.md                              # 專案說明
 ├── AGENTS.md                              # AI Coding Agent 開發指引
+├── CHANGELOG.md                           # 各版本更新日誌
+├── pyproject.toml                         # 專案中繼資料（版本號讀取自腳本的 __version__）
 ├── requirements.txt                       # 專案選用相依套件（lxml）
 ├── .gitignore                             # 忽略大型樣本、輸入/輸出資料、.venv/ 與外部拉取的 zipcodetw/
 ├── benchmarks/                            # 效能測試報告紀錄（格式：YYYYmmdd-<version>.md）
@@ -22,7 +24,8 @@
 ├── src/                                   # 待轉換的 OSM 原始資料目錄（底下檔案加入 .gitignore）
 ├── output/                                # 轉換後的輸出資料目錄（底下檔案加入 .gitignore）
 ├── tests/
-│   └── test_update_osm_postcode.py # 快速路徑回歸測試（unittest，不需 zipcodetw 索引）
+│   ├── test_update_osm_postcode.py # 快速路徑回歸測試（unittest，不需 zipcodetw 索引）
+│   └── test_version.py             # 版本號一致性測試
 ├── utils/
 │   └── update_osm_postcode.py      # OSM 郵遞區號轉換工具
 └── zipcodetw/                             # 另外拉取的最新版本 zipcodetw 原始碼（已加入 .gitignore）
@@ -84,6 +87,21 @@ pip install -r requirements.txt
 ```
 
 > 若未建立 `.venv/`，直接將上方指令中的 `.venv/bin/python` 改為 `python3` 即可執行。標準 OSM XML 會自動走 `fast-stream` 快速路徑，無需安裝 `lxml` 也能達到同等速度；僅在非標準格式降級至 XML 解析器時，安裝 `lxml` 才會帶來額外加速。
+
+## 版本管理與發布流程
+
+版本號採用[語意化版本](https://semver.org/lang/zh-TW/)，唯一來源為 `utils/update_osm_postcode.py` 的 `__version__`（可用 `--version` 查詢）；`pyproject.toml` 於建置時自動讀取，不需另外修改。各版本變更見 [CHANGELOG.md](CHANGELOG.md)，每個版本對應一個 `v<版本號>` 的 Git 附註標籤（annotated tag）。
+
+發布新版本時：
+
+1. 更新 `__version__`，並將 `CHANGELOG.md` 的 `[Unreleased]` 內容移至新版本段落，同時更新檔尾的比較連結。
+2. 執行 `.venv/bin/python -m unittest discover -s tests`（會檢查 `__version__` 與 `CHANGELOG.md` 是否一致）。
+3. 提交並合併至 `main` 後，於該 commit 建立並推送標籤：
+
+```bash
+git tag -a v<版本號> -m "v<版本號>"
+git push origin v<版本號>
+```
 
 ## `utils/update_osm_postcode.py` 架構與效能優化重點
 

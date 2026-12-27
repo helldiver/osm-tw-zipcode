@@ -11,6 +11,8 @@
 ```text
 .
 ├── README.md                              # 專案說明與 zipcodetw 拉取流程
+├── CHANGELOG.md                           # 各版本更新日誌（Keep a Changelog 格式）
+├── pyproject.toml                         # 專案中繼資料（版本號動態讀取自腳本的 __version__）
 ├── requirements.txt                       # 專案選用相依套件（lxml）
 ├── .gitignore                             # 忽略 samples/、src/*、output/*、.venv/、zipcodetw/
 ├── benchmarks/                            # 效能測試報告（命名格式：YYYYmmdd-<version>.md）
@@ -22,7 +24,8 @@
 ├── src/                                   # 待轉換的 OSM 原始資料目錄（底下檔案已加入 .gitignore）
 ├── output/                                # 轉換後的輸出資料目錄（底下檔案已加入 .gitignore）
 ├── tests/
-│   └── test_update_osm_postcode.py # 快速路徑回歸測試（unittest，不需 zipcodetw 索引）
+│   ├── test_update_osm_postcode.py # 快速路徑回歸測試（unittest，不需 zipcodetw 索引）
+│   └── test_version.py             # 版本號一致性測試（__version__、CHANGELOG.md、pyproject.toml）
 ├── utils/
 │   └── update_osm_postcode.py      # 目前的 OSM 處理腳本
 └── zipcodetw/                             # 獨立 Git 儲存庫：另外拉取的最新版 zipcodetw 原始碼（已加入 .gitignore）
@@ -90,3 +93,6 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
    - 確認使用的是本地最新版 `zipcodetw/`，且 `zipcodetw/zipcodetw/2606_01.db` 已建置。
 4. **版本控制邊界**：
    - `samples/`、`src/*`、`output/*` 與 `zipcodetw/` 皆已列於 `.gitignore`；除非任務明確要求，否則不要隨意更動 `zipcodetw/` 內的原始碼或資料檔。
+5. **版本號與發布**：
+   - 版本號唯一來源為 `utils/update_osm_postcode.py` 的 `__version__`，不要在 `pyproject.toml` 另外寫死版本號。
+   - 使用者可感知的變更須記錄於 `CHANGELOG.md` 的 `[Unreleased]`；發布流程見 [README.md](README.md) 的「版本管理與發布流程」。
