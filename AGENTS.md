@@ -14,12 +14,15 @@
 ├── requirements.txt                       # 專案選用相依套件（lxml）
 ├── .gitignore                             # 忽略 samples/、src/*、output/*、.venv/、zipcodetw/
 ├── benchmarks/                            # 效能測試報告（命名格式：YYYYmmdd-<version>.md）
-│   └── 20261227-v0.2.0.md                 # v0.2.0 fast-stream + 多進程效能報告
+│   ├── 20261227-v0.2.0.md                 # v0.2.0 fast-stream + 多進程效能報告
+│   └── 20261227-v0.2.1.md                 # v0.2.1 2 MB 切塊 + 預設 worker 自動偵測效能報告
 ├── samples/                               # 開發測試用樣本（已加入 .gitignore）
 │   ├── kaohsiung-address.osm              # 資料來源範例（OSM XML，約 684 MB）
 │   └── kaohsiung-address-line.txt         # 輸出文字格式範例（約 79 MB）
 ├── src/                                   # 待轉換的 OSM 原始資料目錄（底下檔案已加入 .gitignore）
 ├── output/                                # 轉換後的輸出資料目錄（底下檔案已加入 .gitignore）
+├── tests/
+│   └── test_update_osm_postcode.py # 快速路徑回歸測試（unittest，不需 zipcodetw 索引）
 ├── utils/
 │   └── update_osm_postcode.py      # 目前的 OSM 處理腳本
 └── zipcodetw/                             # 獨立 Git 儲存庫：另外拉取的最新版 zipcodetw 原始碼（已加入 .gitignore）
@@ -41,12 +44,12 @@
   - `src/`：放置待轉換的 OSM 原始檔（`*.osm`）。
   - `output/`：放置轉換完成的輸出檔案（預設檔名為 `<原檔名>-output<副檔名>`）。
 - **`utils/update_osm_postcode.py`**
-  - 支援三種執行模式：無參數時批次轉換 `src/*.osm` 至 `output/`；給 1 個參數時轉換指定檔案至 `output/`；給 2 個參數時輸出至指定路徑；另提供 `-j / --workers` 控制平行 worker 數。
-  - 優先以位元組快速串流（`fast-stream`）就地更新 `<node>` 的 `action`、`addr:full` 與 `addr:postcode`，保留未變更標籤的原始 UTF-8 位元組；個別異常節點或非標準檔案會自動降級至 XML 串流解析（優先 `lxml.etree`，未安裝時自動降級至 `xml.etree.ElementTree`）。
-  - 大於 8 MB 的檔案自動以 4 MB 頂層元素邊界切塊，透過 `spawn` 模式 `ProcessPoolExecutor` 平行處理並依序循序寫出；小檔自動採單程序。
+  - 支援三種執行模式：無參數時批次轉換 `src/*.osm` 至 `output/`；給 1 個參數時轉換指定檔案至 `output/`；給 2 個參數時輸出至指定路徑；另提供 `-j / --workers` 控制平行 worker 數（預設為系統核心數減 2，至少 1）與 `--version` 顯示版本（版本號定義於腳本的 `__version__`）。
+  - 優先以位元組快速串流（`fast-stream`）就地更新 `<node>` 的 `action`、`addr:full` 與 `addr:postcode`，保留未變更標籤的原始 UTF-8 位元組；個別異常節點或非標準檔案會自動降級至 XML 串流解析（優先 `lxml.etree`，未安裝時自動降級至 `xml.etree.ElementTree`）。`addr:full:en`、`addr:postcode:*` 等子鍵不視為重複標籤，仍走快速路徑。
+  - 大於 8 MB 的檔案自動以 2 MB 頂層元素邊界切塊，透過 `spawn` 模式 `ProcessPoolExecutor` 平行處理並依序循序寫出；小檔自動採單程序。
   - 透過 `Directory(..., keep_alive=True)` 共用單一 SQLite 連線並以低開銷相鄰同址單筆快取取代大型 `lru_cache`；優先載入專案內的 `zipcodetw/` 原始碼，不存在時才改找全域套件，兩者皆無或缺少索引檔時輸出錯誤訊息並引導至 `README.md`。
 - **`benchmarks/`**
-  - 保存各版本效能測試報告，檔名採用 `YYYYmmdd-<version>.md`（例如 [benchmarks/20261227-v0.2.0.md](benchmarks/20261227-v0.2.0.md) 記錄 `fast-stream`、多進程切塊與 `lxml`／原生 `xml.etree.ElementTree` 的完整實測對比）。
+  - 保存各版本效能測試報告，檔名採用 `YYYYmmdd-<version>.md`（例如 [benchmarks/20261227-v0.2.1.md](benchmarks/20261227-v0.2.1.md) 記錄 `fast-stream`、多進程切塊與 `lxml`／原生 `xml.etree.ElementTree` 的完整實測對比）。
 - **`zipcodetw/`**（已加入 `.gitignore`，需另外 `git clone -b refactor/python3_modernize` 拉取）
   - 為獨立的 Git 儲存庫（`OsmHackTW/zipcodetw`），提供 `zipcodetw.find(addr_str)` API（Python >= 3.13，無執行期相依套件）。
   - 修改、建置或測試 `zipcodetw/` 時，請務必先閱讀 [zipcodetw/AGENTS.md](zipcodetw/AGENTS.md)。
@@ -66,7 +69,10 @@ cd zipcodetw && python3 -m pytest test.py
 # 4. 建立專案虛擬環境並安裝選用套件 lxml（不影響全域環境）
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
-# 5. 執行轉換腳本（使用 .venv/bin/python 啟用 lxml.etree；未建置 .venv 時改用 python3 自動降級至 ElementTree）
+# 5. 執行轉換腳本的回歸測試（僅用標準函式庫，不需 zipcodetw 索引）
+.venv/bin/python -m unittest discover -s tests
+
+# 6. 執行轉換腳本（使用 .venv/bin/python 啟用 lxml.etree；未建置 .venv 時改用 python3 自動降級至 ElementTree）
 .venv/bin/python utils/update_osm_postcode.py
 .venv/bin/python utils/update_osm_postcode.py <input.osm> [output.osm]
 ```

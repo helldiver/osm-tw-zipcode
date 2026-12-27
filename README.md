@@ -13,13 +13,16 @@
 ├── requirements.txt                       # 專案選用相依套件（lxml）
 ├── .gitignore                             # 忽略大型樣本、輸入/輸出資料、.venv/ 與外部拉取的 zipcodetw/
 ├── benchmarks/                            # 效能測試報告紀錄（格式：YYYYmmdd-<version>.md）
-│   └── 20261227-v0.2.0.md                 # v0.2.0 fast-stream + 多進程切塊效能報告
+│   ├── 20261227-v0.2.0.md                 # v0.2.0 fast-stream + 多進程切塊效能報告
+│   └── 20261227-v0.2.1.md                 # v0.2.1 2 MB 切塊 + 預設 worker 自動偵測效能報告
 ├── samples/                               # 開發測試用樣本（已加入 .gitignore）
 │   ├── kaohsiung-address.osm              # 資料來源範例（OSM XML，約 684 MB）
 │   ├── kaohsiung-address-line.txt         # 輸出資料格式範例（約 79 MB）
 │   └── kaohsiong-error-log.txt            # 查無 3+3 郵遞區號的 error log 格式範例
 ├── src/                                   # 待轉換的 OSM 原始資料目錄（底下檔案加入 .gitignore）
 ├── output/                                # 轉換後的輸出資料目錄（底下檔案加入 .gitignore）
+├── tests/
+│   └── test_update_osm_postcode.py # 快速路徑回歸測試（unittest，不需 zipcodetw 索引）
 ├── utils/
 │   └── update_osm_postcode.py      # OSM 郵遞區號轉換工具
 └── zipcodetw/                             # 另外拉取的最新版本 zipcodetw 原始碼（已加入 .gitignore）
@@ -76,7 +79,7 @@ pip install -r requirements.txt
 # 方式三（自訂輸入與輸出路徑）
 .venv/bin/python utils/update_osm_postcode.py <input.osm> <output.osm>
 
-# 選用參數：指定大檔平行 worker 數（預設依 CPU 核心數自動調整，上限 12；-j 1 為單程序）
+# 選用參數：指定大檔平行 worker 數（預設自動偵測系統核心數並保留 2 個核心不使用，至少 1；-j 1 為單程序）
 .venv/bin/python utils/update_osm_postcode.py -j 8 samples/kaohsiung-address.osm
 ```
 
@@ -90,7 +93,7 @@ pip install -r requirements.txt
    - 針對標準 UTF-8 OSM XML（如 `osmium` / `osmosis` / JOSM 匯出格式），直接於 UTF-8 位元組區塊上定位 `<node>` 並就地更新 `action="modify"`、`addr:full` 與 `addr:postcode`，其餘未修改的標籤與元素原封不動保留原始位元組，省去完整 DOM 建樹、縮排與重新序列化的開銷。
    - 若個別 `<node>` 含有 XML 實體（如 `&amp;`）、單引號屬性、反序屬性、重複標籤或非 `modify` 的 `action`，會僅對該單一節點自動呼叫 XML parser 處理；若整檔含有非 UTF-8 編碼、XML 註解、CDATA 或非標準結構，則透明降級至完整串流 XML 解析（優先 `lxml.etree.iterparse`，未安裝時自動降級至 `xml.etree.ElementTree.iterparse`）。
 2. **多進程位元組切塊平行處理（Byte-Range Chunking）**
-   - 檔案大於 8 MB 且 `workers > 1` 時，依頂層元素（`</node>` / `</way>` / `</relation>`）邊界將輸入切分為 4 MB 區塊，透過 `spawn` 模式的 `ProcessPoolExecutor` 平行處理（避免 macOS `fork` 與 `libsqlite3` 相容問題）；批次處理多檔時共用同一個 worker pool。
+   - 檔案大於 8 MB 且 `workers > 1` 時，依頂層元素（`</node>` / `</way>` / `</relation>`）邊界將輸入切分為 2 MB 區塊，透過 `spawn` 模式的 `ProcessPoolExecutor` 平行處理（避免 macOS `fork` 與 `libsqlite3` 相容問題）；批次處理多檔時共用同一個 worker pool。
    - 每個 worker 以 `os.pread` 直接讀取對應位元組區段並獨立維護 `Directory(..., keep_alive=True)` 查詢實例，主程序以有界在途視窗依序循序寫出，維持低記憶體與完全一致的輸出及 `error-log` 順序；小於 8 MB 的檔案自動走單程序以省去啟動開銷。
 3. **精簡 `zipcodetw` 查詢熱路徑**
    - 由於 OSM 地址資料超過 99.99% 為唯一地址，移除幾乎零命中的大型 `lru_cache`，改以零雜湊開銷的相鄰同址單筆快取處理連續同址節點，並於非數字開頭地址跳過郵遞區號前綴正規表達式。
@@ -106,12 +109,12 @@ pip install -r requirements.txt
 
 使用完整 `samples/kaohsiung-address.osm`（684 MB，1,222,113 筆 `<node>`，搭配最新版 `zipcodetw` v0.7.1 SQLite 索引，於 16 核 macOS / Python 3.13.13 實測）：
 
-- **全量效能對比（1,222,113 筆節點，產出 756 MB；詳細報告見 [benchmarks/20261227-v0.2.0.md](benchmarks/20261227-v0.2.0.md)）**：
+- **全量效能對比（1,222,113 筆節點，產出 756 MB；詳細報告見 [benchmarks/20261227-v0.2.1.md](benchmarks/20261227-v0.2.1.md)）**：
   - 原生 `xml.etree.ElementTree`（單核純 XML）：**62.12 秒**（19,675 nodes/s）。
   - `lxml.etree`（單核純 XML）：**28.25 秒**（43,264 nodes/s；優化前原版為 **31.15 秒**）。
   - 新版 `fast-stream` 單程序（`-j 1`）：**14.06–14.18 秒**（~86,000 nodes/s，`lxml` 與純標準函式庫速度相同）。
   - 新版 `fast-stream` 平行模式（`-j 8`）：**2.04–2.09 秒**（~586,000–599,000 nodes/s，相較原生 XML 加速約 **30 倍**、相較 `lxml` 加速約 **13.5–13.8 倍**）。
-  - 新版 `fast-stream` 預設平行模式（`-j 12`）：**1.42–1.49 秒**（~820,000–860,000 nodes/s；冷快取外接硬碟讀取時亦僅約 5.15 秒）。
+  - 新版 `fast-stream` 預設平行模式（核心數 − 2，本機為 `-j 14`）：**1.34–1.50 秒**（~815,000–912,000 nodes/s，主程序峰值記憶體約 66–75 MB；冷快取外接硬碟讀取時約 5.15 秒）。
 - **逐位元組一致性與冪等性**：
   - 完整 756 MB 輸出檔與 `output/<檔名>-error-log.txt`（296 筆）經 `cmp` 驗證與原版 XML 解析器輸出 **100% 逐位元組完全一致**。
   - 對 756 MB 輸出檔重複執行第二次轉換（耗時 1.45 秒），變更筆數為 0 且與第一次輸出完全一致。
