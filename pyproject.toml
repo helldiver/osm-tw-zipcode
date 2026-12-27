@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "osm-tw-zipcode"
+description = "將 OSM XML 檔案中的地址補齊／更新為台灣 3+3 郵遞區號"
+readme = "README.md"
+requires-python = ">=3.13"
+dynamic = ["version"]
+
+[project.optional-dependencies]
+lxml = ["lxml"]
+
+[project.urls]
+Repository = "https://github.com/helldiver/osm-tw-zipcode"
+Changelog = "https://github.com/helldiver/osm-tw-zipcode/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = { "" = "utils" }
+py-modules = ["update_osm_postcode"]
+
+[tool.setuptools.dynamic]
+# 版本號唯一來源為腳本內的 __version__，此處僅讀取，避免兩處不同步
+version = { attr = "update_osm_postcode.__version__" }

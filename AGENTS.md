@@ -11,13 +11,21 @@
 ```text
 .
 ├── README.md                              # 專案說明與 zipcodetw 拉取流程
+├── CHANGELOG.md                           # 各版本更新日誌（Keep a Changelog 格式）
+├── pyproject.toml                         # 專案中繼資料（版本號動態讀取自腳本的 __version__）
 ├── requirements.txt                       # 專案選用相依套件（lxml）
 ├── .gitignore                             # 忽略 samples/、src/*、output/*、.venv/、zipcodetw/
+├── benchmarks/                            # 效能測試報告（命名格式：YYYYmmdd-<version>.md）
+│   ├── 20261227-v0.2.0.md                 # v0.2.0 fast-stream + 多進程效能報告
+│   └── 20261227-v0.2.1.md                 # v0.2.1 2 MB 切塊 + 預設 worker 自動偵測效能報告
 ├── samples/                               # 開發測試用樣本（已加入 .gitignore）
 │   ├── kaohsiung-address.osm              # 資料來源範例（OSM XML，約 684 MB）
 │   └── kaohsiung-address-line.txt         # 輸出文字格式範例（約 79 MB）
 ├── src/                                   # 待轉換的 OSM 原始資料目錄（底下檔案已加入 .gitignore）
 ├── output/                                # 轉換後的輸出資料目錄（底下檔案已加入 .gitignore）
+├── tests/
+│   ├── test_update_osm_postcode.py # 快速路徑回歸測試（unittest，不需 zipcodetw 索引）
+│   └── test_version.py             # 版本號一致性測試（__version__、CHANGELOG.md、pyproject.toml）
 ├── utils/
 │   └── update_osm_postcode.py      # 目前的 OSM 處理腳本
 └── zipcodetw/                             # 獨立 Git 儲存庫：另外拉取的最新版 zipcodetw 原始碼（已加入 .gitignore）
@@ -39,9 +47,12 @@
   - `src/`：放置待轉換的 OSM 原始檔（`*.osm`）。
   - `output/`：放置轉換完成的輸出檔案（預設檔名為 `<原檔名>-output<副檔名>`）。
 - **`utils/update_osm_postcode.py`**
-  - 支援三種執行模式：無參數時批次轉換 `src/*.osm` 至 `output/`；給 1 個參數時轉換指定檔案至 `output/`；給 2 個參數時輸出至指定路徑。
-  - 採用串流解析（優先使用 `lxml.etree.iterparse`，未安裝 `lxml` 時自動降級至標準函式庫 `xml.etree.ElementTree.iterparse`），全程以 binary UTF-8 讀寫並即時釋放已處理元素，將記憶體維持在常數級（數 MB），同時避免非 ASCII 中文字與擴充漢字被轉義為 `&#...;` 數字實體。
-  - 透過 `Directory(..., keep_alive=True)` 共用單一 SQLite 連線並搭配 `lru_cache`，加速大量地址查詢；優先載入專案內的 `zipcodetw/` 原始碼，不存在時才改找全域套件，兩者皆無或缺少索引檔時輸出錯誤訊息並引導至 `README.md`。
+  - 支援三種執行模式：無參數時批次轉換 `src/*.osm` 至 `output/`；給 1 個參數時轉換指定檔案至 `output/`；給 2 個參數時輸出至指定路徑；另提供 `-j / --workers` 控制平行 worker 數（預設為系統核心數減 2，至少 1）與 `--version` 顯示版本（版本號定義於腳本的 `__version__`）。
+  - 優先以位元組快速串流（`fast-stream`）就地更新 `<node>` 的 `action`、`addr:full` 與 `addr:postcode`，保留未變更標籤的原始 UTF-8 位元組；個別異常節點或非標準檔案會自動降級至 XML 串流解析（優先 `lxml.etree`，未安裝時自動降級至 `xml.etree.ElementTree`）。`addr:full:en`、`addr:postcode:*` 等子鍵不視為重複標籤，仍走快速路徑。
+  - 大於 8 MB 的檔案自動以 2 MB 頂層元素邊界切塊，透過 `spawn` 模式 `ProcessPoolExecutor` 平行處理並依序循序寫出；小檔自動採單程序。
+  - 透過 `Directory(..., keep_alive=True)` 共用單一 SQLite 連線並以低開銷相鄰同址單筆快取取代大型 `lru_cache`；優先載入專案內的 `zipcodetw/` 原始碼，不存在時才改找全域套件，兩者皆無或缺少索引檔時輸出錯誤訊息並引導至 `README.md`。
+- **`benchmarks/`**
+  - 保存各版本效能測試報告，檔名採用 `YYYYmmdd-<version>.md`（例如 [benchmarks/20261227-v0.2.1.md](benchmarks/20261227-v0.2.1.md) 記錄 `fast-stream`、多進程切塊與 `lxml`／原生 `xml.etree.ElementTree` 的完整實測對比）。
 - **`zipcodetw/`**（已加入 `.gitignore`，需另外 `git clone -b refactor/python3_modernize` 拉取）
   - 為獨立的 Git 儲存庫（`OsmHackTW/zipcodetw`），提供 `zipcodetw.find(addr_str)` API（Python >= 3.13，無執行期相依套件）。
   - 修改、建置或測試 `zipcodetw/` 時，請務必先閱讀 [zipcodetw/AGENTS.md](zipcodetw/AGENTS.md)。
@@ -61,7 +72,10 @@ cd zipcodetw && python3 -m pytest test.py
 # 4. 建立專案虛擬環境並安裝選用套件 lxml（不影響全域環境）
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
-# 5. 執行轉換腳本（使用 .venv/bin/python 啟用 lxml.etree；未建置 .venv 時改用 python3 自動降級至 ElementTree）
+# 5. 執行轉換腳本的回歸測試（僅用標準函式庫，不需 zipcodetw 索引）
+.venv/bin/python -m unittest discover -s tests
+
+# 6. 執行轉換腳本（使用 .venv/bin/python 啟用 lxml.etree；未建置 .venv 時改用 python3 自動降級至 ElementTree）
 .venv/bin/python utils/update_osm_postcode.py
 .venv/bin/python utils/update_osm_postcode.py <input.osm> [output.osm]
 ```
@@ -79,3 +93,6 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
    - 確認使用的是本地最新版 `zipcodetw/`，且 `zipcodetw/zipcodetw/2606_01.db` 已建置。
 4. **版本控制邊界**：
    - `samples/`、`src/*`、`output/*` 與 `zipcodetw/` 皆已列於 `.gitignore`；除非任務明確要求，否則不要隨意更動 `zipcodetw/` 內的原始碼或資料檔。
+5. **版本號與發布**：
+   - 版本號唯一來源為 `utils/update_osm_postcode.py` 的 `__version__`，不要在 `pyproject.toml` 另外寫死版本號。
+   - 使用者可感知的變更須記錄於 `CHANGELOG.md` 的 `[Unreleased]`；發布流程見 [README.md](README.md) 的「版本管理與發布流程」。
