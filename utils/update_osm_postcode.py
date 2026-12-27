@@ -11,6 +11,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
+__version__ = "0.2.1"
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = PROJECT_ROOT / "src"
 OUTPUT_DIR = PROJECT_ROOT / "output"
@@ -36,9 +38,9 @@ except ImportError:
 # 去掉開頭舊的郵遞區號（含可能存在的空白），重複執行才不會一直疊加
 POSTCODE_PREFIX_RE = re.compile(r"^\d+\s*(?=\D{2}[縣市])")
 IO_BUFFER_SIZE = 1024 * 1024  # 1 MB
-CHUNK_SIZE = 4 * 1024 * 1024  # 4 MB
+CHUNK_SIZE = 2 * 1024 * 1024  # 2 MB（實測速度與 4 MB 相同，主程序在途緩衝記憶體大幅降低）
 PARALLEL_MIN_SIZE = 8 * 1024 * 1024  # 小於 8 MB 採單程序，避免 worker 啟動開銷
-MAX_DEFAULT_WORKERS = 12
+RESERVED_CPU_CORES = 2  # 預設保留不使用的核心數，避免佔滿整台機器
 XML_DECLARATION = b"<?xml version='1.0' encoding='UTF-8'?>\n"
 UTF8_BOM = b"\xef\xbb\xbf"
 
@@ -223,6 +225,22 @@ def _process_node_xml_fallback(
     return ET.tostring(elem, encoding="utf-8"), status, unresolved_entry
 
 
+def _has_non_subkey_ref(data: bytes, name: bytes, start: int, end: int) -> bool:
+    """判斷 [start, end) 內是否出現 name 且其後並非緊接 ':'（即並非 addr:full:en 這類子鍵）。
+
+    子鍵為獨立的標籤，不影響快速路徑；其餘出現形式（重複標籤、單引號或反序屬性等）
+    一律視為需要交由 XML parser 處理。
+    """
+    name_len = len(name)
+    pos = data.find(name, start, end)
+    while pos != -1:
+        after = pos + name_len
+        if after >= end or data[after] != 58:  # ':'
+            return True
+        pos = data.find(name, after, end)
+    return False
+
+
 def process_fast_chunk(
     data: bytes, find_postcode
 ) -> tuple[bool, bytes, int, int, int, int, list[str]]:
@@ -230,7 +248,7 @@ def process_fast_chunk(
 
     若區塊內出現註解、CDATA、處理指令或無法安全切分的結構，回傳 ok=False 觸發全檔 XML fallback。
     個別非標準格式的 <node>（例如含 XML 實體、單引號屬性、v 在 k 前、非 modify action、重複標籤）
-    會自動對該單一節點呼叫 XML parser，不影響其餘節點的快速路徑。
+    會自動對該單一節點呼叫 XML parser，不影響其餘節點的快速路徑；addr:full:en 等子鍵不視為重複標籤。
     """
     if b"<!--" in data or b"<![CDATA[" in data or b"<?" in data:
         return False, b"", 0, 0, 0, 0, []
@@ -290,7 +308,7 @@ def process_fast_chunk(
         # 尋找標準格式 <tag k="addr:full" v="..."/>
         af_pos = find_bytes(ADDR_FULL_MARKER, body_start, close_pos)
         if af_pos == -1:
-            if find_bytes(b"addr:full", body_start, close_pos) == -1:
+            if not _has_non_subkey_ref(data, b"addr:full", body_start, close_pos):
                 continue
             # 含 addr:full 但為非標準屬性格式 → 單節點 XML fallback
             try:
@@ -318,7 +336,10 @@ def process_fast_chunk(
             val_end == -1
             or af_pos < body_start + 5
             or data[af_pos - 5 : af_pos] != b"<tag "
-            or find_bytes(b"addr:full", val_end + 1, close_pos) != -1
+            or (
+                find_bytes(b"addr:full", val_end + 1, close_pos) != -1
+                and _has_non_subkey_ref(data, b"addr:full", val_end + 1, close_pos)
+            )
         )
         raw_full_bytes = b"" if use_node_fallback else data[val_start:val_end]
         if not use_node_fallback and (
@@ -355,7 +376,9 @@ def process_fast_chunk(
             pc_val_start = -1
             pc_val_end = -1
             if pc_pos == -1:
-                if find_bytes(b"addr:postcode", body_start, close_pos) != -1:
+                if _has_non_subkey_ref(
+                    data, b"addr:postcode", body_start, close_pos
+                ):
                     use_node_fallback = True
                 else:
                     pc_changed = True
@@ -366,7 +389,12 @@ def process_fast_chunk(
                     pc_val_end == -1
                     or pc_pos < body_start + 5
                     or data[pc_pos - 5 : pc_pos] != b"<tag "
-                    or find_bytes(b"addr:postcode", pc_val_end + 1, close_pos) != -1
+                    or (
+                        find_bytes(b"addr:postcode", pc_val_end + 1, close_pos) != -1
+                        and _has_non_subkey_ref(
+                            data, b"addr:postcode", pc_val_end + 1, close_pos
+                        )
+                    )
                 ):
                     use_node_fallback = True
                 else:
@@ -942,9 +970,9 @@ def default_error_log_path(input_path: Path) -> Path:
 
 
 def default_worker_count() -> int:
-    """預設平行 worker 數量（上限 MAX_DEFAULT_WORKERS，避免過度爭搶磁碟與記憶體）。"""
+    """預設平行 worker 數量：自動偵測系統核心數並保留 RESERVED_CPU_CORES 個核心不使用（至少 1）。"""
     cpu = os.cpu_count() or 1
-    return max(1, min(cpu, MAX_DEFAULT_WORKERS))
+    return max(1, cpu - RESERVED_CPU_CORES)
 
 
 def format_size(num_bytes: int) -> str:
@@ -1058,6 +1086,9 @@ def parse_args(argv: list[str]) -> tuple[list[tuple[Path, Path]], int]:
         type=int,
         default=default_worker_count(),
         help=f"大檔平行處理的 worker 數量（1 表示單程序；預設：{default_worker_count()}）",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
     )
     args = parser.parse_args(argv[1:])
 
